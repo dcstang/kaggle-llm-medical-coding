@@ -1,0 +1,5 @@
+# Core agent framework
+google-adk>=1.2.0
+
+# LLM provider abstraction (supports Gemini, OpenAI, Anthropic, vLLM, Ollama, ...)
+litellm>=1.40.0
