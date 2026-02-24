@@ -13,7 +13,8 @@ Both result sets are returned to the medical coder as a unified set of codes aft
 
 This is a sample of how we use agents in our solution, and in particular show how MedGemma 1.5 is used.
 
-View our accompanying [Youtube video explainer as well.] (https://www.youtube.com/watch?v=2PU755rjyHo)
+View our accompanying [Youtube video explainer as well.](https://www.youtube.com/watch?v=2PU755rjyHo)
+
 ---
 
 ## Agentic Architecture
