@@ -1,63 +1,108 @@
-# LLM Medical Coding — Hackathon Demo
+# Cogstack Coder — Submission for The MedGemma Impact Challenge 2026
 
-A self-contained demonstration of LLM-based clinical coding using
-[Google ADK](https://google.github.io/adk-docs/) and
+![CogStack Coder](images/top-logo-coder.png)
+
+A self-contained demonstration of a **parallel multi-agent clinical coding pipeline**
+using [Google ADK](https://google.github.io/adk-docs/) and
 [LiteLLM](https://github.com/BerriAI/litellm).
 
-Given a patient discharge summary the agent extracts medical entities and maps
-them to standardised codes — **ICD-10** (diagnoses) and **OPCS-4** (procedures) —
-purely through sequential LLM tool calls.
+Given a patient discharge summary the pipeline runs two independent coding
+approaches in parallel — deterministic SNOMED CT (MedCAT) and generative LLM.
+
+Both result sets are returned to the medical coder as a unified set of codes after comparison and validation in the production environment.
+
+This is a sample of how we use agents in our solution, and in particular show how MedGemma 1.5 is used.
+
+View our accompanying [Youtube video explainer as well.] (https://www.youtube.com/watch?v=2PU755rjyHo)
+---
+
+## Agentic Architecture
+
+![Agentic flow](images/cogstack-coder-agents.png)
+
+```bash
+parallel_coding_pipeline  (SequentialAgent)
+│
+├─ document_fetcher  (Agent)
+│    Tool: search_documents  →  fetches discharge summary
+│    output_key: "fetched_document"
+│
+└─ parallel_coder  (ParallelAgent)  ← both branches run simultaneously
+      │
+      ├─ medcat_coding_specialist  (Agent)
+      │    ner_snomed           →  MedCAT NER+L → SNOMED CUIs
+      │    map_snomed_to_icd10  →  SNOMED CT Reference Set → ICD-10
+      │    map_snomed_to_opcs4  →  SNOMED CT Reference Set → OPCS-4
+      │    Provenance: text → SNOMED CUI → code  (deterministic, auditable)
+      │    output_key: "medcat_coding_result"
+      │
+      └─ llm_medical_coder  (Agent)
+           extract_entities  →  LLM NLP extraction (conditions, procedures)
+           map_to_icd10      →  LLM code mapping with confidence scores
+           map_to_opcs4      →  LLM code mapping with confidence scores
+           output_key: "llm_coding_result"
+```
+
+The two approaches are **complementary**:
+
+|                | MedCAT (deterministic)                    | LLM (contextual)                                          |
+| -------------- | ----------------------------------------- | --------------------------------------------------------- |
+| **Extraction** | Transformer NER+L against SNOMED CT graph | Free-text LLM prompt                                      |
+| **Mapping**    | Official SNOMED CT Reference Sets         | LLM clinical coding expertise                             |
+| **Provenance** | text → SNOMED CUI → code                  | text → entity → code                                      |
+| **Strengths**  | Auditable, reproducible, no hallucination | Contextual, handles free text, picks up implicit findings |
+| **Weaknesses** | Misses entities not in training vocab     | Can hallucinate codes; less auditable                     |
 
 ---
 
-## Pipeline
+## How this compares to the full production system
 
-```
-search_documents  ──►  extract_entities  ──►  map_to_icd10
-                                          └──►  map_to_opcs4
-```
+| Feature               | This demo                                            | Production                                                     |
+| --------------------- | ---------------------------------------------------- | -------------------------------------------------------------- |
+| Document source       | In-memory sample data                                | OpenSearch EHR index (MIMIC-IV)                                |
+| MedCAT NER            | Keyword pattern matching (simulated)                 | Transformer NER+L model via Clinical API microservice          |
+| SNOMED CT mappings    | Hardcoded subset of real reference sets              | Full NHS Digital SNOMED CT Reference Sets                      |
+| LLM entity extraction | Direct LLM prompt                                    | LangExtract with character-level alignment + citation tracking |
+| LLM code mapping      | Direct LLM prompt                                    | MedGemma 1.5 4B (on-prem via vLLM) → Gemini 2.5 Flash fallback |
+| Agent structure       | SequentialAgent + ParallelAgent (same as production) | Same, plus root routing agent + conversation agent             |
+| Result merging        | None — both outputs returned independently           | Confidence-weighted merge in frontend                          |
 
-| Step | Tool | What it does |
-|------|------|-------------|
-| 1 | `search_documents` | Returns patient demographics + discharge summary text |
-| 2 | `extract_entities` | LLM extracts conditions, procedures and operations with admission relation tags |
-| 3 | `map_to_icd10` | LLM maps condition entities to ICD-10 codes with confidence scores |
-| 4 | `map_to_opcs4` | LLM maps procedure entities to OPCS-4 codes with confidence scores |
+### Where MedGemma 1.5 fits in production
 
-### How this compares to the full production system
-
-| Feature | This demo | Production |
-|---------|-----------|------------|
-| Document source | In-memory sample data | OpenSearch EHR index (MIMIC-IV) |
-| Entity extraction | Direct LLM prompt | LangExtract + character-level alignment + citation tracking |
-| Code mapping | Direct LLM prompt | **MedGemma 4B** (self-hosted, fine-tuned on clinical coding) → Gemini fallback via circuit breaker |
-| NER approach | LLM only | Parallel: deterministic MedCAT (SNOMED→ICD-10) + LLM |
-| Agent structure | Single agent | Orchestrator + Document Fetcher + MedCAT + LLM Coder subagents |
-| Ranking | None | Confidence-weighted merge of MedCAT and LLM outputs |
-
-### Where MedGemma fits in production
-
-In production the `map_to_icd10` and `map_to_opcs4` steps do **not** call a general-purpose LLM directly.
-Instead they POST to a **Clinical API microservice** that runs a model router:
-
-```
-Agent tool call
+```bash
+Agent tool call  (map_to_icd10 / map_to_opcs4)
     │
     ▼
-Clinical API  /api/coding/map-icd10-llm
+Clinical API microservice
     │
-    ├─► MedGemma 4B  (primary — Google's clinically fine-tuned model, self-hosted via vLLM)
+    ├─► MedGemma 4B  (primary model, hosted on-prem)
     │       │ on failure / timeout
     └─► Gemini 2.5 Flash  (fallback, via Google AI Studio)
 ```
 
-MedGemma is specifically used for the **code mapping step** because:
-- It is fine-tuned on medical literature and clinical coding guidelines
-- It runs on-premise, keeping patient data within the trust boundary
-- It produces more precise ICD-10/OPCS-4 codes than general-purpose models for common clinical scenarios
+MedGemma 1.5 is used specifically for **code mapping** because it
+is fine-tuned on medical literature and coding guidelines, runs on-premise keeping data
+within the trust boundary, and produces more precise codes than a general-purpose model.
 
-Entity extraction (`extract_entities`) uses **LangExtract + Gemini** in production — MedGemma is
-not used there because the extraction task benefits more from a larger context window.
+Other examples where MedGemma 1.5 is called in the microservice:
+
+- clinical document summarisation (ie. long discharge summaries)
+- clinical entity recognition and attribute labelling (via langextract)
+- reranking of ICD-10 and OPCS-4 codes by scoring its clinical significance
+
+---
+
+## Interface
+
+![Coder UI](images/coder-interface.png)
+
+In production, we run a fully custom React frontend, to support and demonstrate the agents' activities. This interface also lets medical coders interact with the clincial documents fluidly, ie. querying laboratory results, explaination of imaging results and other document search activities.
+
+![Agents UI](images/coder-ui-interface.png)
+
+This is a preview of our human-in-loop UI, where the medical coder is able to validate the specific location from which MedGemma 1.5 has picked up the diagnosis and codes from.
+
+We are unable to release the code for the UI because it is proprietary.
 
 ---
 
@@ -68,8 +113,8 @@ not used there because the extraction task benefits more from a larger context w
 pip install -r requirements.txt
 
 # 2. Set your API key
-cp .env.example .env
-# edit .env with your GOOGLE_API_KEY (or OPENAI_API_KEY)
+export GOOGLE_API_KEY=<your-key>
+# or: export OPENAI_API_KEY=<your-key>  (set DEMO_MODEL=openai/gpt-4o)
 
 # 3. Run with the ADK web UI
 python -m google.adk.cli run agent.py
@@ -79,38 +124,47 @@ python -m google.adk.cli run agent.py --no-web
 ```
 
 Then ask:
+
 > "Code patient P001"
-> "Give me the ICD-10 and OPCS-4 codes for patient P003"
+> "Give me the ICD-10 and OPCS-4 codes for patient P002"
 
 ---
 
 ## Sample patients
 
-| ID | Name | Clinical scenario |
-|----|------|-------------------|
-| P001 | James Thornton | Inferior STEMI → percutaneous coronary intervention |
-| P002 | Margaret Osei | Acute exacerbation of COPD + type 2 respiratory failure + NIV |
-| P003 | Robert Kinnaird | Displaced neck of femur fracture → total hip replacement |
+| ID   | Name            | Clinical scenario                                             |
+| ---- | --------------- | ------------------------------------------------------------- |
+| P001 | James Thornton  | Inferior STEMI → percutaneous coronary intervention           |
+| P002 | Margaret Osei   | Acute exacerbation of COPD + type 2 respiratory failure + NIV |
+| P003 | Robert Kinnaird | Displaced neck of femur fracture → total hip replacement      |
+
+Due to data sharing agreements, we are only able to synthesize patient data for this repository. It is possible to run these agents on the MIMIC-IV data if you already have approval and access.
 
 ---
 
 ## Configuration
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `DEMO_MODEL` | `gemini/gemini-2.0-flash` | Any [LiteLLM model string](https://docs.litellm.ai/docs/providers) |
-| `GOOGLE_API_KEY` | — | Required for Gemini models |
-| `OPENAI_API_KEY` | — | Required for OpenAI models |
+| Variable         | Default                   | Description                                                        |
+| ---------------- | ------------------------- | ------------------------------------------------------------------ |
+| `DEMO_MODEL`     | `gemini/gemini-2.5-flash` | Any [LiteLLM model string](https://docs.litellm.ai/docs/providers) |
+| `GOOGLE_API_KEY` | —                         | Required for Gemini models                                         |
 
 ---
 
 ## Project structure
 
-```
-hackathon_demo/
-├── agent.py        # ADK agent definition + system prompt
-├── tools.py        # Four tool functions with LLM calls via LiteLLM
-├── sample_data.py  # Three fictional-but-realistic discharge summaries
+```bash
+root/
+├── agent.py          # ADK agent definitions: SequentialAgent + ParallelAgent
+├── tools.py          # LLM coding tools (extract_entities, map_to_icd10, map_to_opcs4)
+├── medcat_tools.py   # Simulated MedCAT tools (ner_snomed, map_snomed_to_icd10/opcs4)
+├── sample_data.py    # Three fictional-but-realistic discharge summaries
 ├── requirements.txt
-└── .env.example
+└── README.md
 ```
+
+## Thanks
+
+Authors: Samuel Thio and David Tang
+
+Thank you to the medical coding team at `Guys and St Thomas NHS Trust` headed by Leilei, and the `Cogstack` team (Thomas Searle, Mart Ratas, Adam Sutton, Nivethika) for the support.
